@@ -9,3 +9,6 @@ Android 原型应用，包含自选股管理、策略说明和风险金额计算
 
 ## 构建
 在 GitHub 仓库的 Actions 页面运行 Build Android APK 工作流。成功后下载 `AStockSmartPicker-debug-apk` artifact，解压得到 APK。
+
+
+Build configuration updated to align Java and Kotlin JVM target 17.
