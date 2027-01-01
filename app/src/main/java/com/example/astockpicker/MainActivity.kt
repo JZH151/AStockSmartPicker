@@ -176,7 +176,7 @@ fun PickerApp(context:Context){
                             Spacer(Modifier.width(6.dp))
                             Button(onClick={if(code.isNotBlank())saveFav((favorites+code.trim()).distinct());code=""}){Text("添加")}
                         }
-                        LazyColumn{items(favorites){f->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){Text(f,Modifier.padding(8.dp));TextButton(onClick{saveFav(favorites-f)}){Text("删除")}}}}
+                        LazyColumn{items(favorites){f->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){Text(f,Modifier.padding(8.dp));TextButton(onClick={saveFav(favorites-f)}){Text("删除")}}}}
                     }
                     2->{
                         Text("交易风险计算器",style=MaterialTheme.typography.titleLarge)
