@@ -100,7 +100,7 @@ public class MainActivity extends Activity {
             }
         });
 
-        webView.setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) -> {
+        webView.setDownloadListener((url, downloadUserAgent, contentDisposition, mimeType, contentLength) -> {
             try {
                 startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
             } catch (Exception ignored) { }
