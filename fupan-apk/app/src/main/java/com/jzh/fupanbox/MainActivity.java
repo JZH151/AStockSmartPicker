@@ -101,11 +101,46 @@ public class MainActivity extends Activity {
         cookies.setAcceptCookie(true);
         cookies.setAcceptThirdPartyCookies(webView, true);
 
+        webView.getSettings().setSupportMultipleWindows(true);
+        webView.getSettings().setJavaScriptCanOpenWindowsAutomatically(true);
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public void onProgressChanged(WebView view, int newProgress) {
                 progressBar.setProgress(newProgress);
                 progressBar.setVisibility(newProgress >= 100 ? View.GONE : View.VISIBLE);
+            }
+
+            // Some stock links are opened with target="_blank" or window.open().
+            // Route those pop-up navigations to Android's app resolver as well.
+            @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog,
+                    boolean isUserGesture, android.os.Message resultMsg) {
+                WebView popup = new WebView(MainActivity.this);
+                popup.getSettings().setJavaScriptEnabled(true);
+                popup.setWebViewClient(new WebViewClient() {
+                    @Override
+                    public boolean shouldOverrideUrlLoading(WebView child,
+                            WebResourceRequest request) {
+                        if (request.isForMainFrame()) {
+                            openExternalUri(request.getUrl());
+                            child.destroy();
+                            return true;
+                        }
+                        return false;
+                    }
+
+                    @Override
+                    public boolean shouldOverrideUrlLoading(WebView child, String url) {
+                        openExternalUri(Uri.parse(url));
+                        child.destroy();
+                        return true;
+                    }
+                });
+                WebView.WebViewTransport transport =
+                        (WebView.WebViewTransport) resultMsg.obj;
+                transport.setWebView(popup);
+                resultMsg.sendToTarget();
+                return true;
             }
         });
 
@@ -117,15 +152,32 @@ public class MainActivity extends Activity {
                 // Keep Streamlit pages, their component frames, and redirects inside
                 // the WebView. Only send unrelated top-level links to an external app.
                 if (!request.isForMainFrame()) return false;
-                if (host != null && (host.equalsIgnoreCase("fupan-box.streamlit.app")
+                if ("http".equalsIgnoreCase(uri.getScheme())
+                        || "https".equalsIgnoreCase(uri.getScheme())) {
+                    if (host != null && (host.equalsIgnoreCase("fupan-box.streamlit.app")
+                            || host.endsWith(".streamlit.app")
+                            || host.equalsIgnoreCase("streamlit.io")
+                            || host.endsWith(".streamlit.io"))) {
+                        return false;
+                    }
+                }
+                openExternalUri(uri);
+                return true;
+            }
+
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                Uri uri = Uri.parse(url);
+                String host = uri.getHost();
+                if (("http".equalsIgnoreCase(uri.getScheme())
+                        || "https".equalsIgnoreCase(uri.getScheme()))
+                        && host != null && (host.equalsIgnoreCase("fupan-box.streamlit.app")
                         || host.endsWith(".streamlit.app")
                         || host.equalsIgnoreCase("streamlit.io")
                         || host.endsWith(".streamlit.io"))) {
                     return false;
                 }
-                try {
-                    startActivity(new Intent(Intent.ACTION_VIEW, uri));
-                } catch (Exception ignored) { }
+                openExternalUri(uri);
                 return true;
             }
         });
@@ -140,6 +192,32 @@ public class MainActivity extends Activity {
             webView.loadUrl(HOME_URL);
         } else {
             webView.restoreState(savedInstanceState);
+        }
+    }
+
+    // Support both ordinary web links and Android deep links such as intent://
+    // and eastmoney://. The system resolver will open Eastmoney when installed.
+    private void openExternalUri(Uri uri) {
+        if (uri == null) return;
+        String scheme = uri.getScheme();
+        if (scheme == null || "javascript".equalsIgnoreCase(scheme)
+                || "data".equalsIgnoreCase(scheme) || "about".equalsIgnoreCase(scheme)) {
+            return;
+        }
+        try {
+            Intent intent;
+            if ("intent".equalsIgnoreCase(scheme)) {
+                intent = Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME);
+                if (intent.getPackage() == null) {
+                    intent.addCategory(Intent.CATEGORY_BROWSABLE);
+                }
+            } else {
+                intent = new Intent(Intent.ACTION_VIEW, uri);
+                intent.addCategory(Intent.CATEGORY_BROWSABLE);
+            }
+            startActivity(intent);
+        } catch (Exception ignored) {
+            // Keep the review app usable if no installed app can handle this link.
         }
     }
 
