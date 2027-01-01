@@ -1,14 +1,1 @@
-# A股短线智能选股助手
-
-Android 原型应用，包含自选股管理、策略说明和风险金额计算器。
-
-## 当前版本说明
-- 尚未接入实时行情和全市场扫描。
-- 当前策略页面展示的是观察池示例，不构成买卖建议。
-- 风险计算器仅作仓位风险估算，不保证收益。
-
-## 构建
-在 GitHub 仓库的 Actions 页面运行 Build Android APK 工作流。成功后下载 `AStockSmartPicker-debug-apk` artifact，解压得到 APK。
-
-
-Build configuration updated to align Java and Kotlin JVM target 17.
+# A股短线智能选股助手\n\nAndroid 短线研究工具。当前版本包括东方财富公开行情列表、候选股日线 MA5/10/20/60、MACD DIF/DEA、成交量比较、规则评分、本地自选股和风险计算器。\n\n## 构建\nGitHub Actions 自动构建 debug APK。构建成功后从 Actions 的 Artifacts 下载。\n\n## 数据和风险限制\n行情接口可能延迟、限流、变更或不可用。技术指标只对筛选出的最多 60 只候选股计算，不是对全部股票逐一分析。评分是规则匹配分，不是上涨概率。软件不自动交易，不连接券商，不保证收益。\n
