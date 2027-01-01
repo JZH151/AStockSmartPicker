@@ -59,6 +59,13 @@ public class MainActivity extends Activity {
         settings.setBuiltInZoomControls(false);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        // Remove Android WebView's embedded-browser marker. Some hosted app gateways
+        // return an HTTP error to requests carrying the "; wv" user-agent token.
+        String userAgent = settings.getUserAgentString();
+        if (userAgent != null) {
+            userAgent = userAgent.replace("; wv", "").replace("Version/4.0 ", "");
+            settings.setUserAgentString(userAgent);
+        }
 
         CookieManager cookies = CookieManager.getInstance();
         cookies.setAcceptCookie(true);
@@ -77,7 +84,13 @@ public class MainActivity extends Activity {
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
                 String host = uri.getHost();
-                if (host != null && host.equalsIgnoreCase("fupan-box.streamlit.app")) {
+                // Keep Streamlit pages, their component frames, and redirects inside
+                // the WebView. Only send unrelated top-level links to an external app.
+                if (!request.isForMainFrame()) return false;
+                if (host != null && (host.equalsIgnoreCase("fupan-box.streamlit.app")
+                        || host.endsWith(".streamlit.app")
+                        || host.equalsIgnoreCase("streamlit.io")
+                        || host.endsWith(".streamlit.io"))) {
                     return false;
                 }
                 try {
