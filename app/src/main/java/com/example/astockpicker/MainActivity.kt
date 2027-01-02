@@ -123,11 +123,11 @@ private fun marketCode(code:String):String = when {
 }
 private fun fetchEastMoneyKlines(q:Quote):JSONArray {
     val market=if(q.code.startsWith("6")||q.code.startsWith("9")) "1" else "0"
-    val secid="$market.\${q.code}"
+    val secid="$market.${q.code}"
     val url="https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=$secid&klt=101&fqt=1&lmt=100&end=20500101&iscca=1&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61"
     val arr=JSONObject(httpText(url)).optJSONObject("data")?.optJSONArray("klines") ?: throw IllegalStateException("东方财富未返回日K线")
     if(arr.length()<60)throw IllegalStateException("东方财富日K线不足60根")
-    arr
+    return arr
 }
 private fun fetchSinaKlines(q:Quote):JSONArray {
     val symbol=marketCode(q.code)
@@ -142,7 +142,7 @@ private fun fetchSinaKlines(q:Quote):JSONArray {
         if(date.isNotBlank()&&open.isNotBlank()&&close.isNotBlank())normalized.put("$date,$open,$close,$high,$low,$volume")
     }
     if(normalized.length()<60)throw IllegalStateException("新浪有效日K线不足60根")
-    normalized
+    return normalized
 }
 private fun fetchTencentKlines(q:Quote):JSONArray {
     val symbol=marketCode(q.code)
@@ -155,14 +155,14 @@ private fun fetchTencentKlines(q:Quote):JSONArray {
     val normalized=JSONArray()
     for(i in 0 until source.length()){
         val row=source.optJSONArray(i)?:continue
-        if(row.length()>=6)normalized.put("\${row.optString(0)},\${row.optString(1)},\${row.optString(2)},\${row.optString(3)},\${row.optString(4)},\${row.optString(5)}")
+        if(row.length()>=6)normalized.put("${row.optString(0)},${row.optString(1)},${row.optString(2)},${row.optString(3)},${row.optString(4)},${row.optString(5)}")
     }
     if(normalized.length()<60)throw IllegalStateException("腾讯有效日K线不足60根")
-    normalized
+    return normalized
 }
 private fun loadKlinesWithFallback(q:Quote,context:Context):JSONArray {
     val prefs=context.getSharedPreferences("picker_kline_cache",Context.MODE_PRIVATE)
-    val key="daily_\${q.code}";val now=System.currentTimeMillis()
+    val key="daily_${q.code}";val now=System.currentTimeMillis()
     val cached=prefs.getString(key,null)
     if(cached!=null)try{
         val obj=JSONObject(cached);val age=now-obj.optLong("time",0L);val rows=JSONArray(obj.optString("rows","[]"))
@@ -176,7 +176,7 @@ private fun loadKlinesWithFallback(q:Quote,context:Context):JSONArray {
             prefs.edit().putString(key,JSONObject().put("time",now).put("rows",rows.toString()).toString()).apply()
             return rows
         }
-    }catch(e:Exception){errors.add("\$name：\${e.message?:e.javaClass.simpleName}")}
+    }catch(e:Exception){errors.add("$name：${e.message?:e.javaClass.simpleName}")}
     throw IllegalStateException(errors.joinToString("；").ifBlank{"所有日K线数据源均不可用"})
 }
 private suspend fun fetchSignal(q:Quote,context:Context):Signal?=withContext(Dispatchers.IO){
@@ -189,7 +189,7 @@ private suspend fun fetchSignal(q:Quote,context:Context):Signal?=withContext(Dis
         val high=parts[3].toDoubleOrNull()?:close;val low=parts[4].toDoubleOrNull()?:close;val vol=parts[5].toDoubleOrNull()?:0.0
         if(close>0){closes.add(close);opens.add(open);highs.add(high);lows.add(low);volumes.add(vol)}
     }
-    if(closes.size<60)throw IllegalStateException("有效日线不足60根（\${q.code}）")
+    if(closes.size<60)throw IllegalStateException("有效日线不足60根（${q.code}）")
     // 日线价格和均线统一使用同一组前复权收盘价，避免拿未复权现价比较复权均线。
     fun ma(values:List<Double>,n:Int)=values.takeLast(n).average()
     fun ema(values:List<Double>,period:Int):List<Double>{
