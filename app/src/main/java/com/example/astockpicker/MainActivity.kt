@@ -72,39 +72,46 @@ private fun openEastMoney(context:Context,code:String){
 
 private fun httpText(url:String):String {
     var lastError:Exception?=null
-    // 5G移动网络也可能在长连接复用时被中间网络设备提前断开；
-    // 每次尝试独立建连，遇到断流/超时/服务端繁忙时短暂退避后重试。
-    for(attempt in 0..2){
-        var c:HttpURLConnection?=null
-        try {
-            c=(URL(url).openConnection() as HttpURLConnection).apply {
-                requestMethod="GET"
-                connectTimeout=15000
-                readTimeout=20000
-                instanceFollowRedirects=true
-                useCaches=false
-                setRequestProperty("Connection","close")
-                setRequestProperty("Cache-Control","no-cache")
-                setRequestProperty("User-Agent","Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36")
-                setRequestProperty("Referer","https://quote.eastmoney.com/")
-                setRequestProperty("Accept","application/json,text/plain,*/*")
+    // 东方财富行情列表增加延迟域名备用；禁用gzip，降低移动网络压缩响应被截断导致EOF的概率。
+    val urls=if(url.contains("push2.eastmoney.com")) listOf(url,url.replace("push2.eastmoney.com","push2delay.eastmoney.com")) else listOf(url)
+    var totalAttempts=0
+    for(candidate in urls){
+        for(attempt in 0..2){
+            totalAttempts++
+            var c:HttpURLConnection?=null
+            try {
+                c=(URL(candidate).openConnection() as HttpURLConnection).apply {
+                    requestMethod="GET"
+                    connectTimeout=15000
+                    readTimeout=25000
+                    instanceFollowRedirects=true
+                    useCaches=false
+                    setRequestProperty("Connection","close")
+                    setRequestProperty("Cache-Control","no-cache")
+                    setRequestProperty("Accept-Encoding","identity")
+                    setRequestProperty("User-Agent","Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36")
+                    setRequestProperty("Referer",if(candidate.contains("eastmoney.com")) "https://quote.eastmoney.com/" else "https://finance.sina.com.cn/")
+                    setRequestProperty("Accept","application/json,text/plain,*/*")
+                }
+                val code=c.responseCode
+                if(code !in 200..299){
+                    val error=IllegalStateException("HTTP $code（${URL(candidate).host}）")
+                    if(code !in listOf(408,429,500,502,503,504)) throw error
+                    lastError=error
+                } else {
+                    val body=c.inputStream.bufferedReader(Charsets.UTF_8).use{it.readText()}
+                    if(body.isBlank()) throw IllegalStateException("服务器返回空内容（${URL(candidate).host}）")
+                    return body
+                }
+            } catch(e:Exception) {
+                lastError=IllegalStateException("${URL(candidate).host}：${e.message?:e.javaClass.simpleName}",e)
+            } finally {
+                c?.disconnect()
             }
-            val code=c.responseCode
-            if(code !in 200..299){
-                val error=IllegalStateException("HTTP $code")
-                if(code !in listOf(408,429,500,502,503,504)) throw error
-                lastError=error
-            } else {
-                return c.inputStream.bufferedReader(Charsets.UTF_8).use{it.readText()}
-            }
-        } catch(e:Exception) {
-            lastError=e
-        } finally {
-            c?.disconnect()
+            if(attempt<2) Thread.sleep(700L*(attempt+1))
         }
-        if(attempt<2) Thread.sleep(700L*(attempt+1))
     }
-    throw IllegalStateException("请求连续失败（重试3次）：${lastError?.message?: "网络连接中断"}",lastError)
+    throw IllegalStateException("请求失败（共${totalAttempts}次尝试）：${lastError?.message?: "网络连接中断"}",lastError)
 }
 
 private suspend fun fetchMarket():List<Quote> = withContext(Dispatchers.IO){
