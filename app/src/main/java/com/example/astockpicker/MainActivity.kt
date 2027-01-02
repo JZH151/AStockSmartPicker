@@ -42,16 +42,23 @@ class MainActivity:ComponentActivity(){
 
 private fun openEastMoney(context:Context,code:String){
     val packageName="com.eastmoney.android.berlin"
-    val marketPrefix=if(code.startsWith("6")||code.startsWith("9"))"sh" else "sz"
+    val marketPrefix=when{
+        code.startsWith("6")||code.startsWith("9")->"sh"
+        code.startsWith("4")||code.startsWith("8")->"bj"
+        else->"sz"
+    }
     val stockUrl="https://quote.eastmoney.com/${marketPrefix}${code}.html"
     try{
         val detailIntent=Intent(Intent.ACTION_VIEW,Uri.parse(stockUrl)).setPackage(packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        // 只在东方财富自身声明可处理该个股链接时才发送；不把浏览器打开误报为K线直达。
         if(detailIntent.resolveActivity(context.packageManager)!=null){
             context.startActivity(detailIntent)
         }else{
             val launch=context.packageManager.getLaunchIntentForPackage(packageName)
-            if(launch!=null){context.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));Toast.makeText(context,"已打开东方财富；请搜索股票代码 ${code} 查看K线",Toast.LENGTH_LONG).show()}
-            else Toast.makeText(context,"未检测到东方财富，请确认已安装",Toast.LENGTH_LONG).show()
+            if(launch!=null){
+                context.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                Toast.makeText(context,"东方财富已打开，但当前版本未确认支持个股直达。请在东方财富搜索：${code}",Toast.LENGTH_LONG).show()
+            }else Toast.makeText(context,"未检测到东方财富（${packageName}），请确认已安装官方App",Toast.LENGTH_LONG).show()
         }
     }catch(e:Exception){
         Toast.makeText(context,"无法打开东方财富：${e.message?: "请稍后重试"}",Toast.LENGTH_LONG).show()
@@ -71,17 +78,24 @@ private fun httpText(url:String):String {
 private suspend fun fetchMarket():List<Quote> = withContext(Dispatchers.IO){
     val fs=URLEncoder.encode("m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23","UTF-8")
     val fields="f2,f3,f6,f8,f12,f14"
-    val raw=httpText("https://push2.eastmoney.com/api/qt/clist/get?pn=1&pz=5000&po=1&np=1&fltt=2&invt=2&fid=f6&fs=$fs&fields=$fields")
-    val diff=JSONObject(raw).optJSONObject("data")?.optJSONArray("diff")?:return@withContext emptyList()
-    buildList {
+    val all=linkedMapOf<String,Quote>()
+    // 分页拉取，避免单页大请求被接口截断；最多读取10页，每页1000只。
+    for(page in 1..10){
+        val raw=httpText("https://push2.eastmoney.com/api/qt/clist/get?pn=$page&pz=1000&po=1&np=1&fltt=2&invt=2&fid=f6&fs=$fs&fields=$fields")
+        val diff=JSONObject(raw).optJSONObject("data")?.optJSONArray("diff")?:break
+        if(diff.length()==0)break
         for(i in 0 until diff.length()){
             val o=diff.optJSONObject(i)?:continue
             val code=o.optString("f12");val name=o.optString("f14")
             val p=o.optDouble("f2",Double.NaN);val ch=o.optDouble("f3",Double.NaN)
             val amount=o.optDouble("f6",0.0)/100000000.0;val turn=o.optDouble("f8",0.0)
-            if(code.matches(Regex("\\d{6}")) && name.isNotBlank() && p.isFinite() && p>0 && ch.isFinite() && !name.contains("ST",true) && !name.contains("退")) add(Quote(code,name,p,ch,amount,turn))
+            if(code.matches(Regex("\\d{6}")) && name.isNotBlank() && p.isFinite() && p>0 && ch.isFinite() && !name.contains("ST",true) && !name.contains("退")) {
+                all[code]=Quote(code,name,p,ch,amount,turn)
+            }
         }
+        if(diff.length()<1000)break
     }
+    all.values.toList()
 }
 
 private suspend fun fetchSignal(q:Quote):Signal?=withContext(Dispatchers.IO){
@@ -224,13 +238,26 @@ fun PickerApp(context:Context){
                                     quotes=fetchMarket()
                                     if(quotes.isEmpty()) error("行情列表为空")
                                     val candidates=quotes.filter{it.amount>=0.5&&it.change in -5.0..8.0&&it.turnover>=0.3}.sortedByDescending{it.amount}.take(500)
-                                    status="行情列表 ${quotes.size} 只；全市场初筛完成，正在深度分析 ${candidates.size} 只候选股（最多约5分钟）…"
+                                    if(candidates.isEmpty()) error("行情已获取（${quotes.size}只），但当前成交额、涨跌幅和换手率条件下没有候选股；可稍后重试")
+                                    status="行情列表 ${quotes.size} 只；初筛候选 ${candidates.size} 只。开始分批分析…"
                                     val sem=Semaphore(6)
-                                    val results=withTimeoutOrNull(300000L){
-                                        coroutineScope{candidates.map{q->async{sem.withPermit{runCatching{fetchSignal(q)}.getOrNull()}}}.awaitAll()}
-                                    }?:emptyList()
-                                    signals=results.filterNotNull().sortedByDescending{it.score}
-                                    status="扫描完成：市场列表 ${quotes.size} 只，技术分析成功 ${signals.size} 只。行情可能延迟或缺失。"
+                                    val results=mutableListOf<Signal>()
+                                    var attempted=0
+                                    candidates.chunked(50).forEachIndexed{batchIndex,batch->
+                                        val batchResults=coroutineScope{
+                                            batch.map{q->async{
+                                                sem.withPermit{
+                                                    withTimeoutOrNull(18000L){runCatching{fetchSignal(q)}.getOrNull()}
+                                                }
+                                            }}.awaitAll()
+                                        }
+                                        results.addAll(batchResults.filterNotNull())
+                                        attempted+=batch.size
+                                        signals=results.sortedByDescending{it.score}
+                                        status="正在扫描：已处理 $attempted/${candidates.size} 只，成功取得日线指标 ${results.size} 只（第 ${batchIndex+1}/${(candidates.size+49)/50} 批）。"
+                                    }
+                                    signals=results.sortedByDescending{it.score}
+                                    status="扫描完成：行情列表 ${quotes.size} 只，初筛候选 ${candidates.size} 只，技术分析成功 ${signals.size} 只，未取得数据 ${candidates.size-signals.size} 只。可点击个股查看东方财富。"
                                 }catch(e:Exception){status="扫描失败：${e.message?: "网络或接口错误"}"}
                                 finally{loading=false}
                             }
@@ -240,7 +267,7 @@ fun PickerApp(context:Context){
                             Text("综合规则评分排序 · 满分100分（不是上涨概率）",style=MaterialTheme.typography.titleSmall)
                             LazyColumn(Modifier.weight(1f)){
                                 items(signals,key={it.quote.code}){s->
-                                    ElevatedCard(Modifier.fillMaxWidth().padding(vertical=3.dp)){
+                                    ElevatedCard(Modifier.fillMaxWidth().padding(vertical=3.dp).clickable{openEastMoney(context,s.quote.code)}){
                                         Column(Modifier.padding(10.dp)){
                                             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
                                                 Text("${s.quote.name} ${s.quote.code}",style=MaterialTheme.typography.titleMedium,modifier=Modifier.clickable{openEastMoney(context,s.quote.code)})
