@@ -41,7 +41,7 @@ class MainActivity:ComponentActivity(){
 }
 
 private fun openEastMoney(context:Context,code:String){
-    val packageName="com.eastmoney.android.berlin"
+    val packageNames=listOf("com.eastmoney.android.newyork","com.eastmoney.android.berlin")
     val marketPrefix=when{
         code.startsWith("6")||code.startsWith("9")->"sh"
         code.startsWith("4")||code.startsWith("8")->"bj"
@@ -49,16 +49,21 @@ private fun openEastMoney(context:Context,code:String){
     }
     val stockUrl="https://quote.eastmoney.com/${marketPrefix}${code}.html"
     try{
-        val detailIntent=Intent(Intent.ACTION_VIEW,Uri.parse(stockUrl)).setPackage(packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        // 只在东方财富自身声明可处理该个股链接时才发送；不把浏览器打开误报为K线直达。
-        if(detailIntent.resolveActivity(context.packageManager)!=null){
-            context.startActivity(detailIntent)
-        }else{
-            val launch=context.packageManager.getLaunchIntentForPackage(packageName)
-            if(launch!=null){
-                context.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                Toast.makeText(context,"东方财富已打开，但当前版本未确认支持个股直达。请在东方财富搜索：${code}",Toast.LENGTH_LONG).show()
-            }else Toast.makeText(context,"未检测到东方财富（${packageName}），请确认已安装官方App",Toast.LENGTH_LONG).show()
+        var openedDetail=false
+        for(pkg in packageNames){
+            val detailIntent=Intent(Intent.ACTION_VIEW,Uri.parse(stockUrl)).setPackage(pkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if(detailIntent.resolveActivity(context.packageManager)!=null){
+                context.startActivity(detailIntent)
+                openedDetail=true
+                break
+            }
+        }
+        if(!openedDetail){
+            val installed=packageNames.firstNotNullOfOrNull{pkg->context.packageManager.getLaunchIntentForPackage(pkg)?.let{pkg to it}}
+            if(installed!=null){
+                context.startActivity(installed.second.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                Toast.makeText(context,"已打开东方财富（${installed.first}），但该版本尚未确认支持外部个股直达，请搜索：${code}",Toast.LENGTH_LONG).show()
+            }else Toast.makeText(context,"未检测到支持的东方财富App版本，请确认已安装官方App",Toast.LENGTH_LONG).show()
         }
     }catch(e:Exception){
         Toast.makeText(context,"无法打开东方财富：${e.message?: "请稍后重试"}",Toast.LENGTH_LONG).show()
@@ -80,8 +85,15 @@ private suspend fun fetchMarket():List<Quote> = withContext(Dispatchers.IO){
     val fields="f2,f3,f6,f8,f12,f14"
     val all=linkedMapOf<String,Quote>()
     // 分页拉取，避免单页大请求被接口截断；最多读取10页，每页1000只。
-    for(page in 1..10){
-        val raw=httpText("https://push2.eastmoney.com/api/qt/clist/get?pn=$page&pz=1000&po=1&np=1&fltt=2&invt=2&fid=f6&fs=$fs&fields=$fields")
+    for(page in 1..20){
+        val pageUrl="https://push2.eastmoney.com/api/qt/clist/get?pn=$page&pz=1000&po=1&np=1&fltt=2&invt=2&fid=f6&fs=$fs&fields=$fields"
+        var raw:String?=null
+        var lastError:Exception?=null
+        for(attempt in 0..2){
+            try{raw=httpText(pageUrl);lastError=null;break}
+            catch(e:Exception){lastError=e;if(attempt<2)Thread.sleep(500L*(attempt+1))}
+        }
+        if(raw==null)throw(lastError?:IllegalStateException("行情第${page}页获取失败"))
         val diff=JSONObject(raw).optJSONObject("data")?.optJSONArray("diff")?:break
         if(diff.length()==0)break
         for(i in 0 until diff.length()){
@@ -237,17 +249,21 @@ fun PickerApp(context:Context){
                                 try{
                                     quotes=fetchMarket()
                                     if(quotes.isEmpty()) error("行情列表为空")
-                                    val candidates=quotes.filter{it.amount>=0.5&&it.change in -5.0..8.0&&it.turnover>=0.3}.sortedByDescending{it.amount}.take(500)
+                                    val candidates=quotes.filter{it.amount>=0.5&&it.change in -5.0..8.0&&it.turnover>=0.3}.sortedByDescending{it.amount}.take(1000)
                                     if(candidates.isEmpty()) error("行情已获取（${quotes.size}只），但当前成交额、涨跌幅和换手率条件下没有候选股；可稍后重试")
                                     status="行情列表 ${quotes.size} 只；初筛候选 ${candidates.size} 只。开始分批分析…"
-                                    val sem=Semaphore(6)
+                                    val sem=Semaphore(4)
                                     val results=mutableListOf<Signal>()
                                     var attempted=0
                                     candidates.chunked(50).forEachIndexed{batchIndex,batch->
                                         val batchResults=coroutineScope{
                                             batch.map{q->async{
                                                 sem.withPermit{
-                                                    withTimeoutOrNull(18000L){runCatching{fetchSignal(q)}.getOrNull()}
+                                                    withTimeoutOrNull(25000L){
+                                                        var signal:Signal?=null
+                                                        repeat(2){if(signal==null)signal=runCatching{fetchSignal(q)}.getOrNull()}
+                                                        signal
+                                                    }
                                                 }
                                             }}.awaitAll()
                                         }
@@ -341,7 +357,7 @@ fun PickerApp(context:Context){
                     }
                     else->{
                         Text("版本说明与风险提示",style=MaterialTheme.typography.titleLarge)
-                        Text("本版功能：公开行情列表、最多500只候选股日线分析、MA趋势、MACD柱体改善与金叉提示、20日平台突破、缩量均线回踩、量比、综合评分、自选股本地保存、仓位与盈亏比计算。")
+                        Text("本版功能：公开行情列表、最多1000只候选股日线分析、MA趋势、MACD柱体改善与金叉提示、20日平台突破、缩量均线回踩、量比、综合评分、自选股本地保存、仓位与盈亏比计算。")
                         Spacer(Modifier.height(8.dp))
                         Text("限制：行情来自东方财富公开网页接口，可能延迟、限流、变更或在部分网络不可用；技术指标仅对成交额等条件筛出的最多500只候选股计算，不等于对全市场每只股票完成技术分析。评分是规则匹配分，不是上涨概率；目前未接入板块强度数据，也未完成历史回测。")
                         Spacer(Modifier.height(8.dp))
