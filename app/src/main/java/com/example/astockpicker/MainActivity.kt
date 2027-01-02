@@ -1,6 +1,10 @@
 package com.example.astockpicker
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import androidx.compose.foundation.clickable
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -34,6 +38,24 @@ data class Signal(val quote:Quote,val score:Int,val ma5:Double,val ma10:Double,v
 
 class MainActivity:ComponentActivity(){
     override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState);setContent{PickerApp(this)}}
+}
+
+private fun openEastMoney(context:Context,code:String){
+    val packageName="com.eastmoney.android.berlin"
+    val marketPrefix=if(code.startsWith("6")||code.startsWith("9"))"sh" else "sz"
+    val stockUrl="https://quote.eastmoney.com/${marketPrefix}${code}.html"
+    try{
+        val detailIntent=Intent(Intent.ACTION_VIEW,Uri.parse(stockUrl)).setPackage(packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if(detailIntent.resolveActivity(context.packageManager)!=null){
+            context.startActivity(detailIntent)
+        }else{
+            val launch=context.packageManager.getLaunchIntentForPackage(packageName)
+            if(launch!=null){context.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));Toast.makeText(context,"已打开东方财富；请搜索股票代码 ${code} 查看K线",Toast.LENGTH_LONG).show()}
+            else Toast.makeText(context,"未检测到东方财富，请确认已安装",Toast.LENGTH_LONG).show()
+        }
+    }catch(e:Exception){
+        Toast.makeText(context,"无法打开东方财富：${e.message?: "请稍后重试"}",Toast.LENGTH_LONG).show()
+    }
 }
 
 private fun httpText(url:String):String {
@@ -221,7 +243,7 @@ fun PickerApp(context:Context){
                                     ElevatedCard(Modifier.fillMaxWidth().padding(vertical=3.dp)){
                                         Column(Modifier.padding(10.dp)){
                                             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
-                                                Text("${s.quote.name} ${s.quote.code}",style=MaterialTheme.typography.titleMedium)
+                                                Text("${s.quote.name} ${s.quote.code}",style=MaterialTheme.typography.titleMedium,modifier=Modifier.clickable{openEastMoney(context,s.quote.code)})
                                                 Text("${s.score}/100分",color=if(s.score>=70)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
                                             }
                                             Text(s.setup,style=MaterialTheme.typography.titleSmall,color=MaterialTheme.colorScheme.primary)
@@ -231,6 +253,7 @@ fun PickerApp(context:Context){
                                             Text(s.riskNote,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
                                             Text(if(s.reasons.isEmpty())"暂不符合主要趋势条件" else s.reasons.joinToString("；"),style=MaterialTheme.typography.bodySmall)
                                             TextButton(onClick={saveFav((favorites+"${s.quote.code} ${s.quote.name}").distinct())}){Text("加入自选")}
+                                            TextButton(onClick={openEastMoney(context,s.quote.code)}){Text("东方财富看K线")}
                                         }
                                     }
                                 }
@@ -247,7 +270,7 @@ fun PickerApp(context:Context){
                                 ElevatedCard(Modifier.fillMaxWidth().padding(vertical=3.dp)){
                                     Column(Modifier.padding(10.dp)){
                                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
-                                            Text("${s.quote.name} ${s.quote.code}",style=MaterialTheme.typography.titleMedium)
+                                            Text("${s.quote.name} ${s.quote.code}",style=MaterialTheme.typography.titleMedium,modifier=Modifier.clickable{openEastMoney(context,s.quote.code)})
                                             Text(s.pullbackGrade,color=if(s.stabilized)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
                                         }
                                         Text(String.format(Locale.CHINA,"现价 %.2f  涨跌 %.2f%%  量比 %.2f",s.quote.price,s.quote.change,s.volumeRatio))
@@ -255,6 +278,7 @@ fun PickerApp(context:Context){
                                         Text(if(s.pullbackReasons.isEmpty())"尚未满足完整条件" else s.pullbackReasons.joinToString("；"),style=MaterialTheme.typography.bodySmall)
                                         Text(s.riskNote,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
                                         TextButton(onClick={saveFav((favorites+"${s.quote.code} ${s.quote.name}").distinct())}){Text("加入自选")}
+                                            TextButton(onClick={openEastMoney(context,s.quote.code)}){Text("东方财富看K线")}
                                     }
                                 }
                             }
