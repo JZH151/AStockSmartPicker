@@ -2,6 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <queries>
         <package android:name="com.eastmoney.android.berlin" />
+        <package android:name="com.eastmoney.android.newyork" />
     </queries>
     <uses-permission android:name="android.permission.INTERNET" />
     <application android:allowBackup="true" android:label="A股短线智能选股助手" android:theme="@android:style/Theme.Material.Light.NoActionBar">
