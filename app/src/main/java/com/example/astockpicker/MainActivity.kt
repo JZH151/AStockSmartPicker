@@ -259,16 +259,16 @@ fun PickerApp(context:Context){
                                     val candidates=quotes.filter{it.amount>=0.5&&it.change in -5.0..8.0&&it.turnover>=0.3}.sortedByDescending{it.amount}.take(1000)
                                     if(candidates.isEmpty()) error("行情已获取（${quotes.size}只），但当前成交额、涨跌幅和换手率条件下没有候选股；可稍后重试")
                                     status="行情列表 ${quotes.size} 只；初筛候选 ${candidates.size} 只。开始分批分析…"
-                                    val sem=Semaphore(3)
+                                    val sem=Semaphore(6)
                                     val results=mutableListOf<Signal>()
                                     val failureCounts=linkedMapOf<String,Int>()
                                     var attempted=0
-                                    candidates.chunked(30).forEachIndexed{batchIndex,batch->
+                                    candidates.chunked(60).forEachIndexed{batchIndex,batch->
                                         val batchResults=coroutineScope{
                                             batch.map{q->async{
                                                 sem.withPermit{
                                                     try{
-                                                        val result=withTimeoutOrNull(30000L){
+                                                        val result=withTimeoutOrNull(25000L){
                                                             var signal:Signal?=null
                                                             var lastError:Exception?=null
                                                             repeat(2){
@@ -298,7 +298,7 @@ fun PickerApp(context:Context){
                                         signals=results.sortedByDescending{it.score}
                                         val failed=attempted-results.size
                                         val commonFailure=failureCounts.maxByOrNull{it.value}?.let{"；主要失败原因：${it.key}（${it.value}只）"}?:""
-                                        status="扫描中：已处理 $attempted/${candidates.size} 只，成功 ${results.size} 只，失败 $failed 只（第 ${batchIndex+1}/${(candidates.size+29)/30} 批）$commonFailure"
+                                        status="扫描中：已处理 $attempted/${candidates.size} 只，成功 ${results.size} 只，失败 $failed 只（第 ${batchIndex+1}/${(candidates.size+59)/60} 批）$commonFailure"
                                     }
                                     signals=results.sortedByDescending{it.score}
                                     val commonFailure=failureCounts.maxByOrNull{it.value}?.let{"；主要失败原因：${it.key}（${it.value}只）"}?:""
