@@ -84,9 +84,11 @@ private suspend fun fetchMarket():List<Quote> = withContext(Dispatchers.IO){
     val fs=URLEncoder.encode("m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23","UTF-8")
     val fields="f2,f3,f6,f8,f12,f14"
     val all=linkedMapOf<String,Quote>()
-    // 分页拉取，避免单页大请求被接口截断；最多读取10页，每页1000只。
-    for(page in 1..20){
-        val pageUrl="https://push2.eastmoney.com/api/qt/clist/get?pn=$page&pz=1000&po=1&np=1&fltt=2&invt=2&fid=f6&fs=$fs&fields=$fields"
+    var rawRows=0
+    var reportedTotal=-1
+    // 东方财富行情列表按每页100条分页，最多读取60页，并核对接口报告的总条数。
+    for(page in 1..60){
+        val pageUrl="https://push2.eastmoney.com/api/qt/clist/get?pn=$page&pz=100&po=1&np=1&fltt=2&invt=2&fid=f6&fs=$fs&fields=$fields"
         var raw:String?=null
         var lastError:Exception?=null
         for(attempt in 0..2){
@@ -94,8 +96,11 @@ private suspend fun fetchMarket():List<Quote> = withContext(Dispatchers.IO){
             catch(e:Exception){lastError=e;if(attempt<2)Thread.sleep(500L*(attempt+1))}
         }
         if(raw==null)throw(lastError?:IllegalStateException("行情第${page}页获取失败"))
-        val diff=JSONObject(raw).optJSONObject("data")?.optJSONArray("diff")?:break
+        val data=JSONObject(raw).optJSONObject("data")?:throw IllegalStateException("行情第${page}页缺少data字段")
+        val diff=data.optJSONArray("diff")?:throw IllegalStateException("行情第${page}页缺少diff字段")
+        if(page==1)reportedTotal=data.optInt("total",-1)
         if(diff.length()==0)break
+        rawRows+=diff.length()
         for(i in 0 until diff.length()){
             val o=diff.optJSONObject(i)?:continue
             val code=o.optString("f12");val name=o.optString("f14")
@@ -105,8 +110,9 @@ private suspend fun fetchMarket():List<Quote> = withContext(Dispatchers.IO){
                 all[code]=Quote(code,name,p,ch,amount,turn)
             }
         }
-        if(diff.length()<1000)break
+        if(diff.length()<100)break
     }
+    if(reportedTotal>0 && rawRows<reportedTotal)throw IllegalStateException("行情分页不完整：接口报告$reportedTotal条，实际读取$rawRows条，请稍后重试")
     all.values.toList()
 }
 
@@ -115,8 +121,9 @@ private suspend fun fetchSignal(q:Quote):Signal?=withContext(Dispatchers.IO){
     val secid="$market.${q.code}"
     val url="https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=$secid&klt=101&fqt=1&lmt=100&end=20500101&iscca=1&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61"
     val raw=httpText(url)
-    val arr=JSONObject(raw).optJSONObject("data")?.optJSONArray("klines")?:return@withContext null
-    if(arr.length()<60)return@withContext null
+    val arr=JSONObject(raw).optJSONObject("data")?.optJSONArray("klines")
+        ?:throw IllegalStateException("日线接口未返回K线数据（${q.code}）")
+    if(arr.length()<60)throw IllegalStateException("日线数据不足60根（${q.code}：${arr.length()}根）")
     val closes=mutableListOf<Double>();val volumes=mutableListOf<Double>();val highs=mutableListOf<Double>();val lows=mutableListOf<Double>();val opens=mutableListOf<Double>()
     for(i in 0 until arr.length()){
         val parts=arr.optString(i).split(",")
@@ -252,28 +259,50 @@ fun PickerApp(context:Context){
                                     val candidates=quotes.filter{it.amount>=0.5&&it.change in -5.0..8.0&&it.turnover>=0.3}.sortedByDescending{it.amount}.take(1000)
                                     if(candidates.isEmpty()) error("行情已获取（${quotes.size}只），但当前成交额、涨跌幅和换手率条件下没有候选股；可稍后重试")
                                     status="行情列表 ${quotes.size} 只；初筛候选 ${candidates.size} 只。开始分批分析…"
-                                    val sem=Semaphore(4)
+                                    val sem=Semaphore(3)
                                     val results=mutableListOf<Signal>()
+                                    val failureCounts=linkedMapOf<String,Int>()
                                     var attempted=0
-                                    candidates.chunked(50).forEachIndexed{batchIndex,batch->
+                                    candidates.chunked(30).forEachIndexed{batchIndex,batch->
                                         val batchResults=coroutineScope{
                                             batch.map{q->async{
                                                 sem.withPermit{
-                                                    withTimeoutOrNull(25000L){
-                                                        var signal:Signal?=null
-                                                        repeat(2){if(signal==null)signal=runCatching{fetchSignal(q)}.getOrNull()}
-                                                        signal
-                                                    }
+                                                    try{
+                                                        val result=withTimeoutOrNull(30000L){
+                                                            var signal:Signal?=null
+                                                            var lastError:Exception?=null
+                                                            repeat(2){
+                                                                if(signal==null){
+                                                                    try{signal=fetchSignal(q)}
+                                                                    catch(e:kotlinx.coroutines.CancellationException){throw e}
+                                                                    catch(e:Exception){lastError=e}
+                                                                }
+                                                            }
+                                                            signal to (lastError?.message)
+                                                        }
+                                                        result?: (null to "单只分析超时")
+                                                    }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                                                    catch(e:Exception){null to (e.message?:e.javaClass.simpleName)}
                                                 }
                                             }}.awaitAll()
                                         }
-                                        results.addAll(batchResults.filterNotNull())
+                                        batchResults.forEach{(signal,error)->
+                                            if(signal!=null)results.add(signal!!)
+                                            else{
+                                                val reason=error?: "日线数据为空"
+                                                val key=reason.take(70)
+                                                failureCounts[key]=(failureCounts[key]?:0)+1
+                                            }
+                                        }
                                         attempted+=batch.size
                                         signals=results.sortedByDescending{it.score}
-                                        status="正在扫描：已处理 $attempted/${candidates.size} 只，成功取得日线指标 ${results.size} 只（第 ${batchIndex+1}/${(candidates.size+49)/50} 批）。"
+                                        val failed=attempted-results.size
+                                        val commonFailure=failureCounts.maxByOrNull{it.value}?.let{"；主要失败原因：${it.key}（${it.value}只）"}?:""
+                                        status="扫描中：已处理 $attempted/${candidates.size} 只，成功 ${results.size} 只，失败 $failed 只（第 ${batchIndex+1}/${(candidates.size+29)/30} 批）$commonFailure"
                                     }
                                     signals=results.sortedByDescending{it.score}
-                                    status="扫描完成：行情列表 ${quotes.size} 只，初筛候选 ${candidates.size} 只，技术分析成功 ${signals.size} 只，未取得数据 ${candidates.size-signals.size} 只。可点击个股查看东方财富。"
+                                    val commonFailure=failureCounts.maxByOrNull{it.value}?.let{"；主要失败原因：${it.key}（${it.value}只）"}?:""
+                                    status="扫描完成：行情列表 ${quotes.size} 只，初筛候选 ${candidates.size} 只，技术分析成功 ${signals.size} 只，失败 ${candidates.size-signals.size} 只$commonFailure。可点击个股查看东方财富。"
                                 }catch(e:Exception){status="扫描失败：${e.message?: "网络或接口错误"}"}
                                 finally{loading=false}
                             }
@@ -359,7 +388,7 @@ fun PickerApp(context:Context){
                         Text("版本说明与风险提示",style=MaterialTheme.typography.titleLarge)
                         Text("本版功能：公开行情列表、最多1000只候选股日线分析、MA趋势、MACD柱体改善与金叉提示、20日平台突破、缩量均线回踩、量比、综合评分、自选股本地保存、仓位与盈亏比计算。")
                         Spacer(Modifier.height(8.dp))
-                        Text("限制：行情来自东方财富公开网页接口，可能延迟、限流、变更或在部分网络不可用；技术指标仅对成交额等条件筛出的最多500只候选股计算，不等于对全市场每只股票完成技术分析。评分是规则匹配分，不是上涨概率；目前未接入板块强度数据，也未完成历史回测。")
+                        Text("限制：行情来自东方财富公开网页接口，可能延迟、限流、变更或在部分网络不可用；技术指标仅对成交额等条件筛出的最多1000只候选股计算，不等于对全市场每只股票完成技术分析。评分是规则匹配分，不是上涨概率；目前未接入板块强度数据，也未完成历史回测。")
                         Spacer(Modifier.height(8.dp))
                         Text("不自动交易，不连接券商账户，不保证收益。请核对行情和交易规则，先用模拟交易验证。")
                     }
