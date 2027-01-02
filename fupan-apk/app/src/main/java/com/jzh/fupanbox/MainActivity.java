@@ -189,6 +189,12 @@ public class MainActivity extends Activity {
         }
     }
 
+    private boolean isWebUrl(Uri uri) {
+        if (uri == null) return false;
+        String scheme = uri.getScheme();
+        return "http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme);
+    }
+
     // Support both ordinary web links and Android deep links such as intent://
     // and eastmoney://. The system resolver will open Eastmoney when installed.
     private void openExternalUri(Uri uri) {
