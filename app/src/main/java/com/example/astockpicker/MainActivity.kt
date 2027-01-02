@@ -223,10 +223,10 @@ fun PickerApp(context:Context){
                                 try{
                                     quotes=fetchMarket()
                                     if(quotes.isEmpty()) error("行情列表为空")
-                                    val candidates=quotes.filter{it.amount>=1.0&&it.change in -3.0..7.0&&it.turnover>=0.5}.sortedByDescending{it.amount}.take(80)
-                                    status="行情列表 ${quotes.size} 只；正在计算 ${candidates.size} 只候选股的趋势、量价、突破和MACD指标…"
-                                    val sem=Semaphore(4)
-                                    val results=withTimeoutOrNull(150000L){
+                                    val candidates=quotes.filter{it.amount>=0.5&&it.change in -5.0..8.0&&it.turnover>=0.3}.sortedByDescending{it.amount}.take(500)
+                                    status="行情列表 ${quotes.size} 只；全市场初筛完成，正在深度分析 ${candidates.size} 只候选股（最多约5分钟）…"
+                                    val sem=Semaphore(6)
+                                    val results=withTimeoutOrNull(300000L){
                                         coroutineScope{candidates.map{q->async{sem.withPermit{runCatching{fetchSignal(q)}.getOrNull()}}}.awaitAll()}
                                     }?:emptyList()
                                     signals=results.filterNotNull().sortedByDescending{it.score}
@@ -314,9 +314,9 @@ fun PickerApp(context:Context){
                     }
                     else->{
                         Text("版本说明与风险提示",style=MaterialTheme.typography.titleLarge)
-                        Text("本版功能：公开行情列表、最多80只候选股日线分析、MA趋势、MACD柱体改善与金叉提示、20日平台突破、缩量均线回踩、量比、综合评分、自选股本地保存、仓位与盈亏比计算。")
+                        Text("本版功能：公开行情列表、最多500只候选股日线分析、MA趋势、MACD柱体改善与金叉提示、20日平台突破、缩量均线回踩、量比、综合评分、自选股本地保存、仓位与盈亏比计算。")
                         Spacer(Modifier.height(8.dp))
-                        Text("限制：行情来自东方财富公开网页接口，可能延迟、限流、变更或在部分网络不可用；技术指标仅对成交额等条件筛出的最多80只候选股计算，不等于对全市场每只股票完成技术分析。评分是规则匹配分，不是上涨概率；目前未接入板块强度数据，也未完成历史回测。")
+                        Text("限制：行情来自东方财富公开网页接口，可能延迟、限流、变更或在部分网络不可用；技术指标仅对成交额等条件筛出的最多500只候选股计算，不等于对全市场每只股票完成技术分析。评分是规则匹配分，不是上涨概率；目前未接入板块强度数据，也未完成历史回测。")
                         Spacer(Modifier.height(8.dp))
                         Text("不自动交易，不连接券商账户，不保证收益。请核对行情和交易规则，先用模拟交易验证。")
                     }
