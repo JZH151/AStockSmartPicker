@@ -30,7 +30,7 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 data class Quote(val code:String,val name:String,val price:Double,val change:Double,val amount:Double,val turnover:Double)
-data class Signal(val quote:Quote,val score:Int,val ma5:Double,val ma10:Double,val ma20:Double,val ma60:Double,val dif:Double,val dea:Double,val volumeRatio:Double,val reasons:List<String>)
+data class Signal(val quote:Quote,val score:Int,val ma5:Double,val ma10:Double,val ma20:Double,val ma60:Double,val dif:Double,val dea:Double,val histogram:Double,val volumeRatio:Double,val breakout:Boolean,val pullback:Boolean,val trendUp:Boolean,val setup:String,val riskNote:String,val reasons:List<String>)
 
 class MainActivity:ComponentActivity(){
     override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState);setContent{PickerApp(this)}}
@@ -69,16 +69,18 @@ private suspend fun fetchSignal(q:Quote):Signal?=withContext(Dispatchers.IO){
     val raw=httpText(url)
     val arr=JSONObject(raw).optJSONObject("data")?.optJSONArray("klines")?:return@withContext null
     if(arr.length()<60)return@withContext null
-    val closes=mutableListOf<Double>();val volumes=mutableListOf<Double>()
+    val closes=mutableListOf<Double>();val volumes=mutableListOf<Double>();val highs=mutableListOf<Double>()
     for(i in 0 until arr.length()){
         val parts=arr.optString(i).split(",")
         if(parts.size<6)continue
         val close=parts[2].toDoubleOrNull()?:continue
+        val high=parts[3].toDoubleOrNull()?:close
         val vol=parts[5].toDoubleOrNull()?:0.0
-        closes.add(close);volumes.add(vol)
+        if(close>0){closes.add(close);highs.add(high);volumes.add(vol)}
     }
     if(closes.size<60)return@withContext null
-    fun ma(n:Int)=closes.takeLast(n).average()
+    // 日线价格和均线统一使用同一组前复权收盘价，避免拿未复权现价比较复权均线。
+    fun ma(values:List<Double>,n:Int)=values.takeLast(n).average()
     fun ema(values:List<Double>,period:Int):List<Double>{
         val k=2.0/(period+1);val out=mutableListOf<Double>();var e=values.first()
         for(v in values){e=v*k+e*(1-k);out.add(e)}
@@ -87,18 +89,58 @@ private suspend fun fetchSignal(q:Quote):Signal?=withContext(Dispatchers.IO){
     val e12=ema(closes,12);val e26=ema(closes,26)
     val difs=closes.indices.map{e12[it]-e26[it]}
     val deas=ema(difs,9)
-    val dif=difs.last();val dea=deas.last()
+    val hist=difs.indices.map{difs[it]-deas[it]}
+    val dif=difs.last();val dea=deas.last();val histogram=hist.last()
     val avgVol=volumes.takeLast(6).dropLast(1).average().coerceAtLeast(1.0)
     val vr=volumes.last()/avgVol
-    val m5=ma(5);val m10=ma(10);val m20=ma(20);val m60=ma(60)
+    val m5=ma(closes,5);val m10=ma(closes,10);val m20=ma(closes,20);val m60=ma(closes,60)
+    val prevM20=ma(closes.dropLast(1),20)
+    val close=closes.last()
+    val priorHigh=highs.dropLast(1).takeLast(20).maxOrNull()?:close
+    val breakout=close>priorHigh
+    val nearMa10=kotlin.math.abs(close-m10)/m10<=0.025
+    val nearMa20=kotlin.math.abs(close-m20)/m20<=0.025
+    val pullback=close>m20 && (nearMa10||nearMa20) && vr<1.15
+    val trendUp=close>m20 && m5>m10 && m10>m20 && m20>m60 && m20>prevM20
+    val histogramRising=hist.size>=3 && hist.last()>hist[hist.lastIndex-1] && hist[hist.lastIndex-1]>=hist[hist.lastIndex-2]
+    val macdCross=hist.size>=2 && hist.last()>0 && hist[hist.lastIndex-1]<=0
+    val fiveDayReturn=if(closes.size>=6)(close/closes[closes.size-6]-1)*100 else 0.0
     val reasons=mutableListOf<String>();var score=0
-    if(q.price>m20){score+=20;reasons.add("现价高于MA20")}
-    if(m5>m10){score+=15;reasons.add("MA5高于MA10")}
-    if(m10>m20){score+=20;reasons.add("MA10高于MA20")}
-    if(m20>m60){score+=15;reasons.add("MA20高于MA60")}
-    if(dif>dea){score+=20;reasons.add("MACD DIF高于DEA")}
-    if(vr>=1.2){score+=10;reasons.add("成交量较近5日均量放大")}
-    Signal(q,score,m5,m10,m20,m60,dif,dea,vr,reasons)
+    // 趋势结构：25分
+    if(close>m20){score+=7;reasons.add("收盘价站上MA20")}
+    if(m5>m10){score+=5;reasons.add("MA5高于MA10")}
+    if(m10>m20){score+=5;reasons.add("MA10高于MA20")}
+    if(m20>m60){score+=4;reasons.add("MA20高于MA60")}
+    if(m20>prevM20){score+=4;reasons.add("MA20向上")}
+    // 量价结构：20分
+    if(breakout){score+=12;reasons.add("收盘突破前20日高点")}
+    if(vr in 1.2..3.0){score+=8;reasons.add("成交量温和放大")}
+    // 买点形态：20分
+    if(breakout){score+=15;reasons.add("平台突破形态")}
+    else if(pullback){score+=12;reasons.add("缩量回踩均线")}
+    if(nearMa10||nearMa20){score+=5;reasons.add("价格接近短中期均线")}
+    // MACD动能：10分
+    if(dif>dea){score+=6;reasons.add("MACD处于多头")}
+    if(histogramRising){score+=4;reasons.add("MACD柱体连续改善")}
+    if(macdCross)reasons.add("MACD近期金叉")
+    // 流动性与风险条件：25分
+    if(q.amount>=3.0){score+=8;reasons.add("成交额达到3亿元")}
+    if(q.turnover in 1.0..15.0){score+=7;reasons.add("换手率处于适中区间")}
+    if(q.change in -1.0..5.0){score+=5;reasons.add("当日涨跌幅未明显过热")}
+    if(fiveDayReturn<20.0){score+=5;reasons.add("近5日涨幅未超过20%")}
+    val riskNote=when{
+        fiveDayReturn>=20.0 -> "近5日涨幅偏大，谨防追高"
+        vr>4.0 -> "成交量异常放大，注意分歧风险"
+        q.turnover>20.0 -> "换手率偏高，波动风险较大"
+        else -> "仍需结合大盘、板块和盘中走势判断"
+    }
+    val setup=when{
+        breakout && score>=70 -> "平台突破关注"
+        pullback && score>=65 -> "缩量回踩关注"
+        trendUp && score>=65 -> "趋势跟踪"
+        else -> "观察等待"
+    }
+    Signal(q,score,m5,m10,m20,m60,dif,dea,histogram,vr,breakout,pullback,trendUp,setup,riskNote,reasons)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -135,8 +177,8 @@ fun PickerApp(context:Context){
                                 try{
                                     quotes=fetchMarket()
                                     if(quotes.isEmpty()) error("行情列表为空")
-                                    val candidates=quotes.filter{it.amount>=1.0&&it.change in -3.0..7.0&&it.turnover>=0.5}.sortedByDescending{it.amount}.take(60)
-                                    status="行情列表 ${quotes.size} 只；正在计算 ${candidates.size} 只候选股的日线指标…"
+                                    val candidates=quotes.filter{it.amount>=1.0&&it.change in -3.0..7.0&&it.turnover>=0.5}.sortedByDescending{it.amount}.take(80)
+                                    status="行情列表 ${quotes.size} 只；正在计算 ${candidates.size} 只候选股的趋势、量价、突破和MACD指标…"
                                     val sem=Semaphore(4)
                                     val results=withTimeoutOrNull(150000L){
                                         coroutineScope{candidates.map{q->async{sem.withPermit{runCatching{fetchSignal(q)}.getOrNull()}}}.awaitAll()}
@@ -149,7 +191,7 @@ fun PickerApp(context:Context){
                         }){Text(if(loading)"扫描中…" else "开始扫描")}
                         Text(status,style=MaterialTheme.typography.bodySmall)
                         if(signals.isNotEmpty()){
-                            Text("按规则匹配分排序 · 最高100分",style=MaterialTheme.typography.titleSmall)
+                            Text("综合规则评分排序 · 满分100分（不是上涨概率）",style=MaterialTheme.typography.titleSmall)
                             LazyColumn(Modifier.weight(1f)){
                                 items(signals,key={it.quote.code}){s->
                                     ElevatedCard(Modifier.fillMaxWidth().padding(vertical=3.dp)){
@@ -158,9 +200,11 @@ fun PickerApp(context:Context){
                                                 Text("${s.quote.name} ${s.quote.code}",style=MaterialTheme.typography.titleMedium)
                                                 Text("${s.score}/100分",color=if(s.score>=70)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
                                             }
-                                            Text(String.format(Locale.CHINA,"现价 %.2f  涨跌 %.2f%%  成交额 %.2f亿",s.quote.price,s.quote.change,s.quote.amount))
+                                            Text(s.setup,style=MaterialTheme.typography.titleSmall,color=MaterialTheme.colorScheme.primary)
+                                            Text(String.format(Locale.CHINA,"现价 %.2f  涨跌 %.2f%%  成交额 %.2f亿  换手 %.2f%%",s.quote.price,s.quote.change,s.quote.amount,s.quote.turnover))
                                             Text(String.format(Locale.CHINA,"MA5 %.2f  MA10 %.2f  MA20 %.2f  MA60 %.2f",s.ma5,s.ma10,s.ma20,s.ma60))
-                                            Text(String.format(Locale.CHINA,"MACD DIF %.3f / DEA %.3f  量比 %.2f",s.dif,s.dea,s.volumeRatio))
+                                            Text(String.format(Locale.CHINA,"MACD DIF %.3f / DEA %.3f / 柱体 %.3f  量比 %.2f",s.dif,s.dea,s.histogram,s.volumeRatio))
+                                            Text(s.riskNote,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
                                             Text(if(s.reasons.isEmpty())"暂不符合主要趋势条件" else s.reasons.joinToString("；"),style=MaterialTheme.typography.bodySmall)
                                             TextButton(onClick={saveFav((favorites+"${s.quote.code} ${s.quote.name}").distinct())}){Text("加入自选")}
                                         }
@@ -199,9 +243,9 @@ fun PickerApp(context:Context){
                     }
                     else->{
                         Text("版本说明与风险提示",style=MaterialTheme.typography.titleLarge)
-                        Text("本版功能：公开行情列表、候选股日K线MA5/10/20/60、MACD DIF/DEA、近5日量能比较、规则评分、自选股本地保存、仓位与盈亏比计算。")
+                        Text("本版功能：公开行情列表、最多80只候选股日线分析、MA趋势、MACD柱体改善与金叉提示、20日平台突破、缩量均线回踩、量比、综合评分、自选股本地保存、仓位与盈亏比计算。")
                         Spacer(Modifier.height(8.dp))
-                        Text("限制：行情来自东方财富公开网页接口，可能延迟、限流、变更或在部分网络不可用；技术指标仅对成交额等条件筛出的最多60只候选股计算，不等于对全市场每只股票完成技术分析。评分是规则匹配分，不是上涨概率。")
+                        Text("限制：行情来自东方财富公开网页接口，可能延迟、限流、变更或在部分网络不可用；技术指标仅对成交额等条件筛出的最多80只候选股计算，不等于对全市场每只股票完成技术分析。评分是规则匹配分，不是上涨概率；目前未接入板块强度数据，也未完成历史回测。")
                         Spacer(Modifier.height(8.dp))
                         Text("不自动交易，不连接券商账户，不保证收益。请核对行情和交易规则，先用模拟交易验证。")
                     }
