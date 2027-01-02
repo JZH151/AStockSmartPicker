@@ -116,26 +116,80 @@ private suspend fun fetchMarket():List<Quote> = withContext(Dispatchers.IO){
     all.values.toList()
 }
 
-private suspend fun fetchSignal(q:Quote):Signal?=withContext(Dispatchers.IO){
+private fun marketCode(code:String):String = when {
+    code.startsWith("6") || code.startsWith("9") -> "sh$code"
+    code.startsWith("4") || code.startsWith("8") -> "bj$code"
+    else -> "sz$code"
+}
+private fun fetchEastMoneyKlines(q:Quote):JSONArray {
     val market=if(q.code.startsWith("6")||q.code.startsWith("9")) "1" else "0"
-    val secid="$market.${q.code}"
+    val secid="$market.\${q.code}"
     val url="https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=$secid&klt=101&fqt=1&lmt=100&end=20500101&iscca=1&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61"
-    val raw=httpText(url)
-    val arr=JSONObject(raw).optJSONObject("data")?.optJSONArray("klines")
-        ?:throw IllegalStateException("日线接口未返回K线数据（${q.code}）")
-    if(arr.length()<60)throw IllegalStateException("日线数据不足60根（${q.code}：${arr.length()}根）")
+    val arr=JSONObject(httpText(url)).optJSONObject("data")?.optJSONArray("klines") ?: throw IllegalStateException("东方财富未返回日K线")
+    if(arr.length()<60)throw IllegalStateException("东方财富日K线不足60根")
+    arr
+}
+private fun fetchSinaKlines(q:Quote):JSONArray {
+    val symbol=marketCode(q.code)
+    val url="https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol=$symbol&scale=240&ma=no&datalen=100"
+    val source=JSONArray(httpText(url))
+    if(source.length()<60)throw IllegalStateException("新浪日K线不足60根")
+    val normalized=JSONArray()
+    for(i in 0 until source.length()){
+        val row=source.optJSONObject(i)?:continue
+        val date=row.optString("day");val open=row.optString("open");val close=row.optString("close")
+        val high=row.optString("high");val low=row.optString("low");val volume=row.optString("volume")
+        if(date.isNotBlank()&&open.isNotBlank()&&close.isNotBlank())normalized.put("$date,$open,$close,$high,$low,$volume")
+    }
+    if(normalized.length()<60)throw IllegalStateException("新浪有效日K线不足60根")
+    normalized
+}
+private fun fetchTencentKlines(q:Quote):JSONArray {
+    val symbol=marketCode(q.code)
+    val param=URLEncoder.encode("$symbol,day,,,100,qfq","UTF-8")
+    val root=JSONObject(httpText("https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=$param"))
+    val data=root.optJSONObject("data")?:throw IllegalStateException("腾讯日K线缺少data")
+    val stock=data.optJSONObject(symbol)?:throw IllegalStateException("腾讯未返回该股票日K线")
+    val source=stock.optJSONArray("qfqday")?:stock.optJSONArray("day")?:throw IllegalStateException("腾讯未返回日线数组")
+    if(source.length()<60)throw IllegalStateException("腾讯日K线不足60根")
+    val normalized=JSONArray()
+    for(i in 0 until source.length()){
+        val row=source.optJSONArray(i)?:continue
+        if(row.length()>=6)normalized.put("\${row.optString(0)},\${row.optString(1)},\${row.optString(2)},\${row.optString(3)},\${row.optString(4)},\${row.optString(5)}")
+    }
+    if(normalized.length()<60)throw IllegalStateException("腾讯有效日K线不足60根")
+    normalized
+}
+private fun loadKlinesWithFallback(q:Quote,context:Context):JSONArray {
+    val prefs=context.getSharedPreferences("picker_kline_cache",Context.MODE_PRIVATE)
+    val key="daily_\${q.code}";val now=System.currentTimeMillis()
+    val cached=prefs.getString(key,null)
+    if(cached!=null)try{
+        val obj=JSONObject(cached);val age=now-obj.optLong("time",0L);val rows=JSONArray(obj.optString("rows","[]"))
+        if(age in 0..600000L&&rows.length()>=60)return rows
+    }catch(_:Exception){}
+    val errors=mutableListOf<String>()
+    val providers=listOf<Pair<String,()->JSONArray>>("东方财富" to {fetchEastMoneyKlines(q)},"新浪财经" to {fetchSinaKlines(q)},"腾讯财经" to {fetchTencentKlines(q)})
+    for((name,provider) in providers)try{
+        val rows=provider()
+        if(rows.length()>=60){
+            prefs.edit().putString(key,JSONObject().put("time",now).put("rows",rows.toString()).toString()).apply()
+            return rows
+        }
+    }catch(e:Exception){errors.add("\$name：\${e.message?:e.javaClass.simpleName}")}
+    throw IllegalStateException(errors.joinToString("；").ifBlank{"所有日K线数据源均不可用"})
+}
+private suspend fun fetchSignal(q:Quote,context:Context):Signal?=withContext(Dispatchers.IO){
+    val arr=loadKlinesWithFallback(q,context)
     val closes=mutableListOf<Double>();val volumes=mutableListOf<Double>();val highs=mutableListOf<Double>();val lows=mutableListOf<Double>();val opens=mutableListOf<Double>()
     for(i in 0 until arr.length()){
         val parts=arr.optString(i).split(",")
         if(parts.size<6)continue
-        val open=parts[1].toDoubleOrNull()?:continue
-        val close=parts[2].toDoubleOrNull()?:continue
-        val high=parts[3].toDoubleOrNull()?:close
-        val low=parts[4].toDoubleOrNull()?:close
-        val vol=parts[5].toDoubleOrNull()?:0.0
+        val open=parts[1].toDoubleOrNull()?:continue;val close=parts[2].toDoubleOrNull()?:continue
+        val high=parts[3].toDoubleOrNull()?:close;val low=parts[4].toDoubleOrNull()?:close;val vol=parts[5].toDoubleOrNull()?:0.0
         if(close>0){closes.add(close);opens.add(open);highs.add(high);lows.add(low);volumes.add(vol)}
     }
-    if(closes.size<60)return@withContext null
+    if(closes.size<60)throw IllegalStateException("有效日线不足60根（\${q.code}）")
     // 日线价格和均线统一使用同一组前复权收盘价，避免拿未复权现价比较复权均线。
     fun ma(values:List<Double>,n:Int)=values.takeLast(n).average()
     fun ema(values:List<Double>,period:Int):List<Double>{
@@ -221,7 +275,6 @@ private suspend fun fetchSignal(q:Quote):Signal?=withContext(Dispatchers.IO){
     }
     Signal(q,score,m5,m10,m20,m60,dif,dea,histogram,vr,breakout,pullback,trendUp,strongPullback,stabilized,pullbackGrade,setup,riskNote,reasons,pullbackReasons)
 }
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PickerApp(context:Context){
@@ -248,7 +301,7 @@ fun PickerApp(context:Context){
                 when(tab){
                     0->{
                         Text("沪深A股短线扫描",style=MaterialTheme.typography.titleLarge)
-                        Text("先获取市场行情，再对成交额靠前的候选股计算MA与MACD。")
+                        Text("东方财富主行情，新浪/腾讯日K线备用；自动缓存有效日线，再计算MA与MACD。")
                         Spacer(Modifier.height(8.dp))
                         Button(enabled=!loading,onClick={
                             loading=true;status="正在获取市场列表…";signals=emptyList()
@@ -273,7 +326,7 @@ fun PickerApp(context:Context){
                                                             var lastError:Exception?=null
                                                             repeat(2){
                                                                 if(signal==null){
-                                                                    try{signal=fetchSignal(q)}
+                                                                    try{signal=fetchSignal(q,context)}
                                                                     catch(e:kotlinx.coroutines.CancellationException){throw e}
                                                                     catch(e:Exception){lastError=e}
                                                                 }
@@ -386,9 +439,9 @@ fun PickerApp(context:Context){
                     }
                     else->{
                         Text("版本说明与风险提示",style=MaterialTheme.typography.titleLarge)
-                        Text("本版功能：公开行情列表、最多1000只候选股日线分析、MA趋势、MACD柱体改善与金叉提示、20日平台突破、缩量均线回踩、量比、综合评分、自选股本地保存、仓位与盈亏比计算。")
+                        Text("本版功能：公开行情列表、东方财富/新浪/腾讯三路日K线容灾、10分钟本地缓存、最多1000只候选股日线分析、MA趋势、MACD柱体改善与金叉提示、20日平台突破、缩量均线回踩、量比、综合评分、自选股本地保存、仓位与盈亏比计算。")
                         Spacer(Modifier.height(8.dp))
-                        Text("限制：行情来自东方财富公开网页接口，可能延迟、限流、变更或在部分网络不可用；技术指标仅对成交额等条件筛出的最多1000只候选股计算，不等于对全市场每只股票完成技术分析。评分是规则匹配分，不是上涨概率；目前未接入板块强度数据，也未完成历史回测。")
+                        Text("限制：行情来自公开网页接口，可能延迟、限流、变更或在部分网络不可用；备用源与缓存只能提高可用性，不能保证始终成功；技术指标仅对成交额等条件筛出的最多1000只候选股计算，不等于对全市场每只股票完成技术分析。评分是规则匹配分，不是上涨概率；目前未接入板块强度数据，也未完成历史回测。")
                         Spacer(Modifier.height(8.dp))
                         Text("不自动交易，不连接券商账户，不保证收益。请核对行情和交易规则，先用模拟交易验证。")
                     }
