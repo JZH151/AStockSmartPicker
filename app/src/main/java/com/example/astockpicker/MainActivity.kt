@@ -112,7 +112,7 @@ private suspend fun fetchMarket():List<Quote> = withContext(Dispatchers.IO){
         }
         if(diff.length()<100)break
     }
-    if(reportedTotal>0 && rawRows<reportedTotal)throw IllegalStateException("行情分页不完整：接口报告$reportedTotal条，实际读取$rawRows条，请稍后重试")
+    if(reportedTotal>0 && rawRows<reportedTotal)throw IllegalStateException("行情分页不完整：接口报告${reportedTotal}条，实际读取${rawRows}条，请稍后重试")
     all.values.toList()
 }
 
