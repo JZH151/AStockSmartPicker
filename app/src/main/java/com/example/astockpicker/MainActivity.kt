@@ -30,7 +30,7 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 data class Quote(val code:String,val name:String,val price:Double,val change:Double,val amount:Double,val turnover:Double)
-data class Signal(val quote:Quote,val score:Int,val ma5:Double,val ma10:Double,val ma20:Double,val ma60:Double,val dif:Double,val dea:Double,val histogram:Double,val volumeRatio:Double,val breakout:Boolean,val pullback:Boolean,val trendUp:Boolean,val setup:String,val riskNote:String,val reasons:List<String>)
+data class Signal(val quote:Quote,val score:Int,val ma5:Double,val ma10:Double,val ma20:Double,val ma60:Double,val dif:Double,val dea:Double,val histogram:Double,val volumeRatio:Double,val breakout:Boolean,val pullback:Boolean,val trendUp:Boolean,val strongPullback:Boolean,val stabilized:Boolean,val pullbackGrade:String,val setup:String,val riskNote:String,val reasons:List<String>,val pullbackReasons:List<String>)
 
 class MainActivity:ComponentActivity(){
     override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState);setContent{PickerApp(this)}}
@@ -69,14 +69,16 @@ private suspend fun fetchSignal(q:Quote):Signal?=withContext(Dispatchers.IO){
     val raw=httpText(url)
     val arr=JSONObject(raw).optJSONObject("data")?.optJSONArray("klines")?:return@withContext null
     if(arr.length()<60)return@withContext null
-    val closes=mutableListOf<Double>();val volumes=mutableListOf<Double>();val highs=mutableListOf<Double>()
+    val closes=mutableListOf<Double>();val volumes=mutableListOf<Double>();val highs=mutableListOf<Double>();val lows=mutableListOf<Double>();val opens=mutableListOf<Double>()
     for(i in 0 until arr.length()){
         val parts=arr.optString(i).split(",")
         if(parts.size<6)continue
+        val open=parts[1].toDoubleOrNull()?:continue
         val close=parts[2].toDoubleOrNull()?:continue
         val high=parts[3].toDoubleOrNull()?:close
+        val low=parts[4].toDoubleOrNull()?:close
         val vol=parts[5].toDoubleOrNull()?:0.0
-        if(close>0){closes.add(close);highs.add(high);volumes.add(vol)}
+        if(close>0){closes.add(close);opens.add(open);highs.add(high);lows.add(low);volumes.add(vol)}
     }
     if(closes.size<60)return@withContext null
     // 日线价格和均线统一使用同一组前复权收盘价，避免拿未复权现价比较复权均线。
@@ -102,6 +104,26 @@ private suspend fun fetchSignal(q:Quote):Signal?=withContext(Dispatchers.IO){
     val nearMa20=kotlin.math.abs(close-m20)/m20<=0.025
     val pullback=close>m20 && (nearMa10||nearMa20) && vr<1.15
     val trendUp=close>m20 && m5>m10 && m10>m20 && m20>m60 && m20>prevM20
+    val prior10Return=if(closes.size>=11)(closes[closes.size-2]/closes[closes.size-11]-1)*100 else 0.0
+    val supportDistance=minOf(kotlin.math.abs(lows.last()-m10)/m10,kotlin.math.abs(lows.last()-m20)/m20)
+    val touchedSupport=supportDistance<=0.025 && close>=m20*0.985
+    val recentVol=volumes.takeLast(3).average()
+    val baseVol=volumes.dropLast(3).takeLast(5).average().coerceAtLeast(1.0)
+    val volumeContract=recentVol<baseVol*0.90
+    val prevClose=closes[closes.lastIndex-1]
+    val candleRange=(highs.last()-lows.last()).coerceAtLeast(0.0001)
+    val lowerShadow=minOf(opens.last(),close)-lows.last()
+    val bullishCandle=close>opens.last() && close>=prevClose
+    val hammer=lowerShadow/candleRange>=0.35 && close>prevClose && close>=m20*0.985
+    val stabilized=bullishCandle||hammer
+    val strongPullback=trendUp && prior10Return>=8.0 && touchedSupport && volumeContract
+    val pullbackGrade=when{strongPullback&&stabilized->"A级·回踩起稳";strongPullback->"B级·等待确认";trendUp&&touchedSupport->"C级·支撑观察";else->"D级·不符合"}
+    val pullbackReasons=mutableListOf<String>()
+    if(trendUp)pullbackReasons.add("均线多头且MA20向上")
+    if(prior10Return>=8.0)pullbackReasons.add("前10日上涨 %.1f%%".format(prior10Return))
+    if(touchedSupport)pullbackReasons.add("回踩MA10/MA20支撑区")
+    if(volumeContract)pullbackReasons.add("近3日均量较此前5日萎缩")
+    if(stabilized)pullbackReasons.add(if(hammer)"出现长下影止跌形态" else "阳线收复且收盘转强")
     val histogramRising=hist.size>=3 && hist.last()>hist[hist.lastIndex-1] && hist[hist.lastIndex-1]>=hist[hist.lastIndex-2]
     val macdCross=hist.size>=2 && hist.last()>0 && hist[hist.lastIndex-1]<=0
     val fiveDayReturn=if(closes.size>=6)(close/closes[closes.size-6]-1)*100 else 0.0
@@ -136,11 +158,13 @@ private suspend fun fetchSignal(q:Quote):Signal?=withContext(Dispatchers.IO){
     }
     val setup=when{
         breakout && score>=70 -> "平台突破关注"
+        strongPullback && stabilized -> "强势回踩已起稳"
+        strongPullback -> "强势回踩等待确认"
         pullback && score>=65 -> "缩量回踩关注"
         trendUp && score>=65 -> "趋势跟踪"
         else -> "观察等待"
     }
-    Signal(q,score,m5,m10,m20,m60,dif,dea,histogram,vr,breakout,pullback,trendUp,setup,riskNote,reasons)
+    Signal(q,score,m5,m10,m20,m60,dif,dea,histogram,vr,breakout,pullback,trendUp,strongPullback,stabilized,pullbackGrade,setup,riskNote,reasons,pullbackReasons)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -163,7 +187,7 @@ fun PickerApp(context:Context){
     fun saveFav(list:List<String>){favorites=list;prefs.edit().putString("favorites",list.joinToString("|")).apply()}
     MaterialTheme{
         Scaffold(topBar={TopAppBar(title={Text("A股短线智能选股助手")})},bottomBar={
-            NavigationBar{listOf("智能选股","自选股","风险计算","说明").forEachIndexed{i,s->NavigationBarItem(selected=tab==i,onClick={tab=i},label={Text(s)},icon={})}}
+            NavigationBar{listOf("智能选股","强势回踩","自选股","风险计算","说明").forEachIndexed{i,s->NavigationBarItem(selected=tab==i,onClick={tab=i},label={Text(s)},icon={})}}
         }){padding->
             Column(Modifier.padding(padding).padding(12.dp).fillMaxSize()){
                 when(tab){
@@ -214,6 +238,29 @@ fun PickerApp(context:Context){
                         }
                     }
                     1->{
+                        Text("强势回踩起稳 · 独立策略",style=MaterialTheme.typography.titleLarge)
+                        Text("先看强趋势，再看缩量回踩，最后等待K线企稳确认。A/B/C/D为形态等级，不代表收益概率。",style=MaterialTheme.typography.bodySmall)
+                        val pullbackSignals=signals.filter{it.pullbackGrade!="D级·不符合"}.sortedWith(compareBy<Signal>{when(it.pullbackGrade){"A级·回踩起稳"->0;"B级·等待确认"->1;else->2}}.thenByDescending{it.score})
+                        if(pullbackSignals.isEmpty()) Text("暂无符合条件的股票。请先到“智能选股”点击开始扫描。")
+                        else LazyColumn(Modifier.weight(1f)){
+                            items(pullbackSignals,key={it.quote.code}){s->
+                                ElevatedCard(Modifier.fillMaxWidth().padding(vertical=3.dp)){
+                                    Column(Modifier.padding(10.dp)){
+                                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+                                            Text("${s.quote.name} ${s.quote.code}",style=MaterialTheme.typography.titleMedium)
+                                            Text(s.pullbackGrade,color=if(s.stabilized)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                                        }
+                                        Text(String.format(Locale.CHINA,"现价 %.2f  涨跌 %.2f%%  量比 %.2f",s.quote.price,s.quote.change,s.volumeRatio))
+                                        Text(String.format(Locale.CHINA,"MA10 %.2f  MA20 %.2f  综合分 %d/100",s.ma10,s.ma20,s.score))
+                                        Text(if(s.pullbackReasons.isEmpty())"尚未满足完整条件" else s.pullbackReasons.joinToString("；"),style=MaterialTheme.typography.bodySmall)
+                                        Text(s.riskNote,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
+                                        TextButton(onClick={saveFav((favorites+"${s.quote.code} ${s.quote.name}").distinct())}){Text("加入自选")}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    2->{
                         Text("自选股（自动保存在本机）",style=MaterialTheme.typography.titleLarge)
                         Row(verticalAlignment=Alignment.CenterVertically){
                             OutlinedTextField(code,{code=it},Modifier.weight(1f),label={Text("输入代码或名称")})
@@ -222,7 +269,7 @@ fun PickerApp(context:Context){
                         }
                         LazyColumn{items(favorites){f->Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){Text(f,Modifier.padding(8.dp));TextButton(onClick={saveFav(favorites-f)}){Text("删除")}}}}
                     }
-                    2->{
+                    3->{
                         Text("交易风险计算器",style=MaterialTheme.typography.titleLarge)
                         OutlinedTextField(capital,{capital=it},label={Text("账户资金（元）")},modifier=Modifier.fillMaxWidth())
                         OutlinedTextField(riskPct,{riskPct=it},label={Text("单笔风险比例（%）")},modifier=Modifier.fillMaxWidth())
