@@ -122,7 +122,12 @@ public class MainActivity extends Activity {
                     public boolean shouldOverrideUrlLoading(WebView child,
                             WebResourceRequest request) {
                         if (request.isForMainFrame()) {
-                            openExternalUri(request.getUrl());
+                            Uri uri = request.getUrl();
+                            if (isWebUrl(uri)) {
+                                webView.loadUrl(uri.toString());
+                            } else {
+                                openExternalUri(uri);
+                            }
                             child.destroy();
                             return true;
                         }
@@ -131,7 +136,12 @@ public class MainActivity extends Activity {
 
                     @Override
                     public boolean shouldOverrideUrlLoading(WebView child, String url) {
-                        openExternalUri(Uri.parse(url));
+                        Uri uri = Uri.parse(url);
+                        if (isWebUrl(uri)) {
+                            webView.loadUrl(uri.toString());
+                        } else {
+                            openExternalUri(uri);
+                        }
                         child.destroy();
                         return true;
                     }
@@ -148,19 +158,11 @@ public class MainActivity extends Activity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
-                String host = uri.getHost();
-                // Keep Streamlit pages, their component frames, and redirects inside
-                // the WebView. Only send unrelated top-level links to an external app.
+                // All ordinary web pages, including links opened by other modules,
+                // stay inside this APK. Only non-web schemes (notably Eastmoney
+                // intent:// deep links) are handed to Android.
                 if (!request.isForMainFrame()) return false;
-                if ("http".equalsIgnoreCase(uri.getScheme())
-                        || "https".equalsIgnoreCase(uri.getScheme())) {
-                    if (host != null && (host.equalsIgnoreCase("fupan-box.streamlit.app")
-                            || host.endsWith(".streamlit.app")
-                            || host.equalsIgnoreCase("streamlit.io")
-                            || host.endsWith(".streamlit.io"))) {
-                        return false;
-                    }
-                }
+                if (isWebUrl(uri)) return false;
                 openExternalUri(uri);
                 return true;
             }
@@ -168,15 +170,7 @@ public class MainActivity extends Activity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
                 Uri uri = Uri.parse(url);
-                String host = uri.getHost();
-                if (("http".equalsIgnoreCase(uri.getScheme())
-                        || "https".equalsIgnoreCase(uri.getScheme()))
-                        && host != null && (host.equalsIgnoreCase("fupan-box.streamlit.app")
-                        || host.endsWith(".streamlit.app")
-                        || host.equalsIgnoreCase("streamlit.io")
-                        || host.endsWith(".streamlit.io"))) {
-                    return false;
-                }
+                if (isWebUrl(uri)) return false;
                 openExternalUri(uri);
                 return true;
             }
